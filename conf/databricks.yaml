@@ -1,7 +1,0 @@
-# Databricks target (wired up in the Databricks phase).
-# Raw files land in a Unity Catalog volume; tables are <catalog>.<layer>.<table>.
-env: databricks
-landing_path: /Volumes/mobility/landing/raw
-storage:
-  mode: catalog
-  catalog: mobility

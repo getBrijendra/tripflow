@@ -1,0 +1,112 @@
+# NYC Taxi & Limousine Commission trip records.
+#
+# A dataset spec tells TripFlow where the raw files are, how to read them, and how their
+# columns map onto the canonical trip model (tripflow/canonical.py). Bronze, Silver and Gold
+# contain no dataset-specific code: to onboard another city or provider, copy this file.
+name: nyc_tlc
+title: NYC TLC trip records
+homepage: https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page
+
+# Location dimension. `columns` maps canonical name -> raw column.
+zones:
+  file: zones/taxi_zone_lookup.csv
+  url: https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv
+  format: csv
+  options:
+    header: "true"
+  columns:
+    location_id: LocationID
+    borough: Borough
+    zone: Zone
+    service_zone: service_zone
+
+# One entry per trip feed. Files are delivered one per month: {month} is YYYY-MM.
+#   schema:  raw columns kept in Bronze (names are lower-cased) and their types
+#   mapping: canonical column -> raw column, or {expr: <Spark SQL expression>}
+sources:
+  yellow:
+    format: parquet
+    file: yellow/yellow_tripdata_{month}.parquet
+    url: https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_{month}.parquet
+    schema:
+      vendorid: int
+      tpep_pickup_datetime: timestamp
+      tpep_dropoff_datetime: timestamp
+      passenger_count: double
+      trip_distance: double
+      ratecodeid: double
+      store_and_fwd_flag: string
+      pulocationid: int
+      dolocationid: int
+      payment_type: long
+      fare_amount: double
+      extra: double
+      mta_tax: double
+      tip_amount: double
+      tolls_amount: double
+      improvement_surcharge: double
+      total_amount: double
+      congestion_surcharge: double
+      airport_fee: double
+      cbd_congestion_fee: double
+    mapping: &tlc_mapping
+      vendor_id: vendorid
+      pickup_ts: tpep_pickup_datetime
+      dropoff_ts: tpep_dropoff_datetime
+      pu_location_id: pulocationid
+      do_location_id: dolocationid
+      passenger_count: passenger_count
+      trip_distance_mi: trip_distance
+      ratecode_id: ratecodeid
+      payment_type: payment_type
+      store_and_fwd: store_and_fwd_flag
+      fare_amount: fare_amount
+      extra: extra
+      mta_tax: mta_tax
+      tip_amount: tip_amount
+      tolls_amount: tolls_amount
+      improvement_surcharge: improvement_surcharge
+      congestion_surcharge: congestion_surcharge
+      airport_fee: airport_fee
+      cbd_congestion_fee: cbd_congestion_fee
+      total_amount: total_amount
+
+  green:
+    format: parquet
+    file: green/green_tripdata_{month}.parquet
+    url: https://d37ci6vzurychx.cloudfront.net/trip-data/green_tripdata_{month}.parquet
+    schema:
+      vendorid: int
+      lpep_pickup_datetime: timestamp
+      lpep_dropoff_datetime: timestamp
+      store_and_fwd_flag: string
+      ratecodeid: double
+      pulocationid: int
+      dolocationid: int
+      passenger_count: double
+      trip_distance: double
+      fare_amount: double
+      extra: double
+      mta_tax: double
+      tip_amount: double
+      tolls_amount: double
+      ehail_fee: double
+      improvement_surcharge: double
+      total_amount: double
+      payment_type: long
+      trip_type: double
+      congestion_surcharge: double
+      cbd_congestion_fee: double
+    mapping:
+      <<: *tlc_mapping
+      pickup_ts: lpep_pickup_datetime
+      dropoff_ts: lpep_dropoff_datetime
+      airport_fee: null
+      ehail_fee: ehail_fee
+      trip_type: trip_type
+
+quality:
+  max_trip_minutes: 1440        # meters left running
+  max_trip_miles: 500
+  location_id_min: 1
+  location_id_max: 265

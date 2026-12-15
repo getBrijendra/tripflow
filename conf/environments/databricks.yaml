@@ -1,0 +1,6 @@
+# Databricks: raw files in a Unity Catalog volume, tables as <catalog>.<dataset>_<layer>.<table>.
+env: databricks
+landing_path: /Volumes/tripflow/landing/raw
+storage:
+  mode: catalog
+  catalog: tripflow

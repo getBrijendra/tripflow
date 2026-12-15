@@ -1,4 +1,7 @@
-"""Environment config: the same job code runs locally (Delta paths) or on Databricks (Unity Catalog)."""
+"""Environment config: where raw files land and where tables live.
+
+The same code runs locally (Delta tables by path) and on Databricks (Unity Catalog tables).
+"""
 
 from __future__ import annotations
 
@@ -8,15 +11,15 @@ from pathlib import Path
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-CONF_DIR = REPO_ROOT / "conf"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CONF_DIR = Path(os.environ.get("TRIPFLOW_CONF_DIR", REPO_ROOT / "conf"))
 
 PATH_MODE = "path"
 CATALOG_MODE = "catalog"
 
 
 @dataclass(frozen=True)
-class LakeConfig:
+class EnvConfig:
     env: str
     landing_path: str
     storage_mode: str
@@ -24,35 +27,38 @@ class LakeConfig:
     catalog: str | None = None
 
     def __post_init__(self) -> None:
+        if self.storage_mode not in (PATH_MODE, CATALOG_MODE):
+            raise ValueError(f"unknown storage.mode {self.storage_mode!r}")
         if self.storage_mode == PATH_MODE and not self.lakehouse_path:
             raise ValueError("storage.mode 'path' needs storage.lakehouse_path")
         if self.storage_mode == CATALOG_MODE and not self.catalog:
             raise ValueError("storage.mode 'catalog' needs storage.catalog")
-        if self.storage_mode not in (PATH_MODE, CATALOG_MODE):
-            raise ValueError(f"unknown storage.mode {self.storage_mode!r}")
 
     @property
     def uses_paths(self) -> bool:
         return self.storage_mode == PATH_MODE
 
-    def table(self, layer: str, name: str) -> str:
+    def table(self, dataset: str, layer: str, name: str) -> str:
         """Delta path (local) or three-part table name (Databricks)."""
         if self.uses_paths:
-            return f"{self.lakehouse_path.rstrip('/')}/{layer}/{name}"
-        return f"{self.catalog}.{layer}.{name}"
+            return f"{self.lakehouse_path.rstrip('/')}/{dataset}/{layer}/{name}"
+        return f"{self.catalog}.{self.schema(dataset, layer)}.{name}"
 
-    def landing(self, *parts: str) -> str:
-        return "/".join([self.landing_path.rstrip("/"), *parts])
+    def schema(self, dataset: str, layer: str) -> str:
+        return f"{dataset}_{layer}"
+
+    def landing(self, dataset: str, *parts: str) -> str:
+        return "/".join([self.landing_path.rstrip("/"), dataset, *parts])
 
 
-def load_config(env: str | None = None) -> LakeConfig:
-    env = env or os.environ.get("LAKE_ENV", "local")
-    path = CONF_DIR / f"{env}.yaml"
+def load_env(env: str | None = None) -> EnvConfig:
+    env = env or os.environ.get("TRIPFLOW_ENV", "local")
+    path = CONF_DIR / "environments" / f"{env}.yaml"
     if not path.exists():
-        raise FileNotFoundError(f"no config for env {env!r} at {path}")
+        raise FileNotFoundError(f"no environment config {env!r} at {path}")
     raw = yaml.safe_load(path.read_text())
     storage = raw.get("storage", {})
-    return LakeConfig(
+    return EnvConfig(
         env=raw.get("env", env),
         landing_path=raw["landing_path"],
         storage_mode=storage.get("mode", PATH_MODE),
