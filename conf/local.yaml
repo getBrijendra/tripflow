@@ -1,0 +1,6 @@
+# Docker Compose stack: raw files on the bind-mounted repo, Delta tables in SeaweedFS (S3).
+env: local
+landing_path: /opt/project/data/landing
+storage:
+  mode: path                      # tables addressed by path: s3a://lakehouse/<layer>/<table>
+  lakehouse_path: s3a://lakehouse
