@@ -49,6 +49,7 @@ flowchart LR
         M[spark-master<br/>+ driver] --> W[spark-worker]
         M & W -->|s3a://lakehouse| S3[(SeaweedFS<br/>S3 API)]
         M & W -->|event logs| H[spark-history]
+        M -->|runs, models| MF[MLflow<br/>tracking + registry]
     end
     Host -.->|bind mount: code, conf, data/landing| M & W
 ```

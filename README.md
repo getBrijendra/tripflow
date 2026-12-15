@@ -3,11 +3,13 @@
 **A Spark + Delta Lake platform for trip-level mobility data.** Point it at any city's or
 provider's trip records, describe them in one YAML file, and TripFlow ingests, validates,
 de-duplicates, enriches and aggregates them into analytics-ready Delta tables, in batch and
-live from Kafka. It runs on a laptop with Docker and deploys unchanged to Databricks.
+live from Kafka, and forecasts tomorrow's demand per zone with Spark MLlib and MLflow. It runs
+on a laptop with Docker and deploys unchanged to Databricks.
 
 ![Spark 3.5](https://img.shields.io/badge/Apache%20Spark-3.5-E25A1C)
 ![Delta Lake 3.2](https://img.shields.io/badge/Delta%20Lake-3.2-00ADD4)
 ![Kafka 3.9](https://img.shields.io/badge/Apache%20Kafka-3.9-231F20)
+![MLflow 2.19](https://img.shields.io/badge/MLflow-2.19-0194E2)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 ```text
@@ -42,6 +44,7 @@ dataset is configuration, not code.
 | **Data quality with quarantine** | Seven rules; failing rows land in `silver.trips_quarantine` with every reason, never silently dropped |
 | **Idempotent by design** | `replaceWhere` per month in Bronze and Gold, `MERGE` on a deterministic `trip_id` in Silver: re-runs never duplicate |
 | **Live surge detection** | Kafka → Structured Streaming with event-time windows, watermarks and `dropDuplicatesWithinWatermark`; zone demand compared live with the Gold baseline |
+| **Demand forecasting** | Day-ahead pickups per zone with an MLlib GBT pipeline: leakage-free lag features, time-based validation against naive baselines, champion / challenger promotion in the MLflow registry |
 | **Efficient Spark** | Broadcast joins for the zone dimension, partition-pruned MERGE, AQE, window functions for rankings |
 | **Portable** | The same code writes Delta paths on S3-compatible storage locally, or Unity Catalog tables on Databricks |
 
@@ -59,10 +62,12 @@ flowchart LR
     K[(Kafka)] --> ST[Structured Streaming<br/>same mapping + rules]
     ST --> LV[Live zone demand<br/>+ surge alerts]
     G -.->|baseline| ST
+    G --> ML[MLlib training<br/>MLflow registry]
+    ML --> FC[Day-ahead forecast<br/>per zone]
 ```
 
 Details and design decisions: [docs/architecture.md](docs/architecture.md) and
-[docs/streaming.md](docs/streaming.md).
+[docs/streaming.md](docs/streaming.md), [docs/forecasting.md](docs/forecasting.md).
 
 ## Quick start
 
@@ -100,6 +105,7 @@ GROUP BY pu_borough ORDER BY trips DESC;
 | Running job | http://localhost:4040 |
 | Spark history | http://localhost:18080 |
 | Object storage | http://localhost:8888 |
+| MLflow | http://localhost:5000 |
 | Kafka (from the host) | `localhost:9094` |
 
 ## Commands
@@ -114,6 +120,8 @@ GROUP BY pu_borough ORDER BY trips DESC;
 | `run -d <ds> [months] [--no-download]` | All of the above |
 | `stream -d <ds> [--available-now]` | Kafka → live tables and surge alerts, until stopped |
 | `replay -d <ds> --day D [--start-hour H --hours N --speed X]` | Send a slice of landed history into Kafka in pickup order |
+| `train -d <ds> [months] [--promote auto\|always\|never]` | Train the zone demand forecaster and register it in MLflow |
+| `forecast -d <ds> [--as-of T] [--version N]` | Forecast the next 24 hours per zone with the `@champion` model |
 
 Months are `--months 2024-01 2024-02` or `--from 2024-01 --to 2024-06`. Without them, each
 stage processes everything available. `--sources yellow` limits a run to some sources.
@@ -135,6 +143,28 @@ The replay sends two hours of the Wednesday morning rush in one minute. The stre
 validates events with the batch pipeline's own rules, counts trips per zone in 15-minute
 event-time windows, and flags zones running at twice their usual demand for that weekday and
 hour. How it works: [docs/streaming.md](docs/streaming.md).
+
+## Demand forecasting
+
+```powershell
+.\tripflow.ps1 train -d nyc_tlc         # gold -> features -> GBT -> MLflow registry
+.\tripflow.ps1 forecast -d nyc_tlc      # next 24 hours per zone -> ml.demand_forecast
+```
+
+```text
+tripflow.ml.train | baseline same_hour_last_week  rmse 20.129  mae 9.192  wape 0.201
+tripflow.ml.train | baseline same_weekhour_mean   rmse 18.473  mae 8.496  wape 0.186
+tripflow.ml.train | max_depth=5  rmse 17.347  mae 7.967  wape 0.174  r2 0.951  (227s)
+tripflow.ml.train | max_depth=7  rmse 17.851  mae 8.039  wape 0.176  r2 0.948  (273s)
+tripflow          | nyc_tlc_demand_forecast version 2: validation rmse 17.347 (best naive
+                    forecast, same_weekhour_mean: 18.473, 6.1% lower), wape 0.174; promoted to @champion
+```
+
+A day-ahead forecast of pickups for each busy zone, built only from data that exists when
+the forecast is made. Each training is an MLflow run, with a nested run per hyperparameter
+and three naive baselines. The new model version replaces `@champion` only if it beats the
+current champion on the same validation hours. How it works and how well it does:
+[docs/forecasting.md](docs/forecasting.md).
 
 ## Bring your own data
 
@@ -187,6 +217,8 @@ Tables are namespaced per dataset: `s3a://lakehouse/<dataset>/<layer>/<table>` l
 | Stream | `trip_events` | event, with quality verdict | append |
 | Stream | `zone_demand` | window × source × pickup zone | `MERGE` per micro-batch |
 | Stream | `surge_alerts` | window × source × pickup zone | `MERGE` per micro-batch |
+| ML | `demand_backtest` | validation hour × zone: actual vs predicted | overwrite per training |
+| ML | `demand_forecast` | as-of × forecast hour × zone | `MERGE` on `as_of, forecast_ts, pu_location_id` |
 
 ## Project layout
 
@@ -201,11 +233,12 @@ tripflow/
   transforms/      pure DataFrame logic, unit tested
   pipeline/        bronze, silver, gold stages
   stream/          Kafka replayer and the Structured Streaming job
+  ml/              forecaster training, MLflow registry, scoring
   io.py            Delta reads, writes and merges
 local/             Docker Compose stack and Spark image
 bin/               tripflow-submit (runs inside the cluster)
 tests/             pytest suite on a local SparkSession with Delta
-docs/              architecture, streaming, dataset spec reference
+docs/              architecture, streaming, forecasting, dataset spec reference
 ```
 
 ## Development
@@ -222,7 +255,7 @@ Writes are tested against real Delta tables to prove re-runs are idempotent.
 
 - [x] Config-driven Bronze / Silver / Gold with data quality and quarantine
 - [x] Streaming: Kafka + Structured Streaming with watermarks, de-duplication and surge alerts
-- [ ] Demand forecasting per zone with MLlib, tracked in MLflow
+- [x] Demand forecasting per zone with MLlib, tracked in MLflow
 - [ ] Orchestration with Airflow and data-quality gates
 - [ ] Serving layer and dashboards
 - [ ] Databricks deployment: Asset Bundles, Auto Loader, Unity Catalog
