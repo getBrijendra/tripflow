@@ -100,3 +100,11 @@ locally or to a Unity Catalog name on Databricks. Cluster settings live in
 uses, the same code path as AWS S3. S3A change detection is switched off because
 SeaweedFS ETags are not stable across ranged reads; Delta files are immutable, so the check
 adds nothing.
+
+## Live processing
+
+Kafka → Structured Streaming reuses the dataset spec, the canonical mapping and the quality
+rules, then keeps zone demand windows and surge alerts up to date with `foreachBatch` MERGEs.
+See [streaming.md](streaming.md) for the design: event-time windows, watermarks,
+`dropDuplicatesWithinWatermark`, the Gold-derived baseline, and why checkpoints live on a
+shared volume, not in object storage.

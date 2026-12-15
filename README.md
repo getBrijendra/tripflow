@@ -2,11 +2,12 @@
 
 **A Spark + Delta Lake platform for trip-level mobility data.** Point it at any city's or
 provider's trip records, describe them in one YAML file, and TripFlow ingests, validates,
-de-duplicates, enriches and aggregates them into analytics-ready Delta tables. It runs on a
-laptop with Docker and deploys unchanged to Databricks.
+de-duplicates, enriches and aggregates them into analytics-ready Delta tables, in batch and
+live from Kafka. It runs on a laptop with Docker and deploys unchanged to Databricks.
 
 ![Spark 3.5](https://img.shields.io/badge/Apache%20Spark-3.5-E25A1C)
 ![Delta Lake 3.2](https://img.shields.io/badge/Delta%20Lake-3.2-00ADD4)
+![Kafka 3.9](https://img.shields.io/badge/Apache%20Kafka-3.9-231F20)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 ```text
@@ -40,6 +41,7 @@ dataset is configuration, not code.
 | **Schema-drift-safe ingestion** | Files are read one at a time, cast to a stable schema with `try_cast`; unknown columns are kept in `_rescued_data` |
 | **Data quality with quarantine** | Seven rules; failing rows land in `silver.trips_quarantine` with every reason, never silently dropped |
 | **Idempotent by design** | `replaceWhere` per month in Bronze and Gold, `MERGE` on a deterministic `trip_id` in Silver: re-runs never duplicate |
+| **Live surge detection** | Kafka → Structured Streaming with event-time windows, watermarks and `dropDuplicatesWithinWatermark`; zone demand compared live with the Gold baseline |
 | **Efficient Spark** | Broadcast joins for the zone dimension, partition-pruned MERGE, AQE, window functions for rankings |
 | **Portable** | The same code writes Delta paths on S3-compatible storage locally, or Unity Catalog tables on Databricks |
 
@@ -54,9 +56,13 @@ flowchart LR
     B -.->|failed rules| Q[Quarantine]
     S --> G[Gold<br/>zone demand, daily KPIs,<br/>top routes]
     G --> BI[BI / ML]
+    K[(Kafka)] --> ST[Structured Streaming<br/>same mapping + rules]
+    ST --> LV[Live zone demand<br/>+ surge alerts]
+    G -.->|baseline| ST
 ```
 
-Details and design decisions: [docs/architecture.md](docs/architecture.md).
+Details and design decisions: [docs/architecture.md](docs/architecture.md) and
+[docs/streaming.md](docs/streaming.md).
 
 ## Quick start
 
@@ -94,6 +100,7 @@ GROUP BY pu_borough ORDER BY trips DESC;
 | Running job | http://localhost:4040 |
 | Spark history | http://localhost:18080 |
 | Object storage | http://localhost:8888 |
+| Kafka (from the host) | `localhost:9094` |
 
 ## Commands
 
@@ -105,10 +112,29 @@ GROUP BY pu_borough ORDER BY trips DESC;
 | `transform -d <ds> [months]` | Bronze → Silver (+ quarantine) |
 | `aggregate -d <ds> [months]` | Silver → Gold |
 | `run -d <ds> [months] [--no-download]` | All of the above |
+| `stream -d <ds> [--available-now]` | Kafka → live tables and surge alerts, until stopped |
+| `replay -d <ds> --day D [--start-hour H --hours N --speed X]` | Send a slice of landed history into Kafka in pickup order |
 
 Months are `--months 2024-01 2024-02` or `--from 2024-01 --to 2024-06`. Without them, each
 stage processes everything available. `--sources yellow` limits a run to some sources.
 Platform commands: `up`, `down`, `status`, `logs`, `test`, `sql`, `shell`.
+
+## Live processing
+
+```powershell
+.\tripflow.ps1 stream -d nyc_tlc                       # terminal 1
+.\tripflow.ps1 replay -d nyc_tlc --day 2024-01-17 --start-hour 7 --hours 2 --speed 120
+```
+
+```text
+tripflow.stream | SURGE yellow Clinton West    37 trips (usual 11.8, x3.1) at 2024-01-17 08:45:00
+tripflow.stream | nyc_tlc.zone_demand  batch 2  rows 5221  147 rows/s  watermark 2024-01-17T07:39:11
+```
+
+The replay sends two hours of the Wednesday morning rush in one minute. The stream maps and
+validates events with the batch pipeline's own rules, counts trips per zone in 15-minute
+event-time windows, and flags zones running at twice their usual demand for that weekday and
+hour. How it works: [docs/streaming.md](docs/streaming.md).
 
 ## Bring your own data
 
@@ -158,6 +184,9 @@ Tables are namespaced per dataset: `s3a://lakehouse/<dataset>/<layer>/<table>` l
 | Gold | `zone_hourly_demand` | month × date × hour × source × pickup zone | `replaceWhere pickup_month` |
 | Gold | `daily_kpis` | date × source | `replaceWhere pickup_month` |
 | Gold | `top_routes` | month × source × route (top 50) | `replaceWhere pickup_month` |
+| Stream | `trip_events` | event, with quality verdict | append |
+| Stream | `zone_demand` | window × source × pickup zone | `MERGE` per micro-batch |
+| Stream | `surge_alerts` | window × source × pickup zone | `MERGE` per micro-batch |
 
 ## Project layout
 
@@ -171,11 +200,12 @@ tripflow/
   canonical.py     the canonical trip model
   transforms/      pure DataFrame logic, unit tested
   pipeline/        bronze, silver, gold stages
+  stream/          Kafka replayer and the Structured Streaming job
   io.py            Delta reads, writes and merges
 local/             Docker Compose stack and Spark image
 bin/               tripflow-submit (runs inside the cluster)
 tests/             pytest suite on a local SparkSession with Delta
-docs/              architecture, dataset spec reference
+docs/              architecture, streaming, dataset spec reference
 ```
 
 ## Development
@@ -191,7 +221,7 @@ Writes are tested against real Delta tables to prove re-runs are idempotent.
 ## Roadmap
 
 - [x] Config-driven Bronze / Silver / Gold with data quality and quarantine
-- [ ] Streaming ingestion: Kafka + Structured Streaming with watermarks
+- [x] Streaming: Kafka + Structured Streaming with watermarks, de-duplication and surge alerts
 - [ ] Demand forecasting per zone with MLlib, tracked in MLflow
 - [ ] Orchestration with Airflow and data-quality gates
 - [ ] Serving layer and dashboards
