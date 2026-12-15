@@ -1,96 +1,203 @@
-# NYC Mobility Lakehouse
+# TripFlow
 
-A data platform built with Apache Spark and Delta Lake on the public
-[NYC TLC trip records](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page): batch
-ingestion, data quality, streaming, ML demand forecasting and dashboards. It runs entirely on a
-laptop with Docker, and the same job code deploys to Databricks.
+**A Spark + Delta Lake platform for trip-level mobility data.** Point it at any city's or
+provider's trip records, describe them in one YAML file, and TripFlow ingests, validates,
+de-duplicates, enriches and aggregates them into analytics-ready Delta tables. It runs on a
+laptop with Docker and deploys unchanged to Databricks.
+
+[![CI](https://github.com/getBrijendra/tripflow/actions/workflows/ci.yml/badge.svg)](https://github.com/getBrijendra/tripflow/actions/workflows/ci.yml)
+![Spark 3.5](https://img.shields.io/badge/Apache%20Spark-3.5-E25A1C)
+![Delta Lake 3.2](https://img.shields.io/badge/Delta%20Lake-3.2-00ADD4)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+
+```text
+.\tripflow.ps1 run -d nyc_tlc --from 2024-01 --to 2024-03
+
+tripflow.bronze | bronze.yellow_trips <- yellow_tripdata_2024-01.parquet
+...
+tripflow.silver | silver.trips numOutputRows=9581586, numFiles=48
+tripflow.silver | quarantined duration_too_long            48
+tripflow.silver | quarantined invalid_distance             253
+tripflow.silver | quarantined negative_amount              137467
+tripflow.silver | quarantined non_positive_duration        2959
+tripflow.silver | quarantined pickup_outside_source_month  74
+tripflow.gold   | gold.zone_hourly_demand written for ['2024-01', '2024-02', '2024-03']
+tripflow.gold   | gold.daily_kpis written for ['2024-01', '2024-02', '2024-03']
+tripflow.gold   | gold.top_routes written for ['2024-01', '2024-02', '2024-03']
+tripflow        | run finished for nyc_tlc in 631s
+```
+
+## Why TripFlow
+
+Trip data from taxis, ride-hailing, bike share and transit all has the same shape: a pickup,
+a dropoff, two locations, a distance and a fare. It also has the same problems: schemas that
+drift from month to month, duplicate records, impossible trips, and stray rows from other
+periods. TripFlow solves these once, behind a **canonical trip model**, so onboarding a new
+dataset is configuration, not code.
+
+| Capability | How |
+|---|---|
+| **Config-driven datasets** | One YAML spec per dataset: files, download URLs, column mapping, quality limits |
+| **Schema-drift-safe ingestion** | Files are read one at a time, cast to a stable schema with `try_cast`; unknown columns are kept in `_rescued_data` |
+| **Data quality with quarantine** | Seven rules; failing rows land in `silver.trips_quarantine` with every reason, never silently dropped |
+| **Idempotent by design** | `replaceWhere` per month in Bronze and Gold, `MERGE` on a deterministic `trip_id` in Silver: re-runs never duplicate |
+| **Efficient Spark** | Broadcast joins for the zone dimension, partition-pruned MERGE, AQE, window functions for rankings |
+| **Portable** | The same code writes Delta paths on S3-compatible storage locally, or Unity Catalog tables on Databricks |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    TLC[NYC TLC<br/>monthly Parquet + zone CSV] -->|download_tlc.py| L[(Landing zone)]
-    L --> B[Bronze<br/>raw, one schema per source]
-    B --> S[Silver<br/>clean, de-duplicated,<br/>zone-enriched trips]
-    B -.->|failed rules| Q[Silver quarantine]
-    S --> G[Gold<br/>demand, revenue, routes]
-    G --> D[Dashboard]
-    S --> ML[Demand forecast<br/>MLlib + MLflow]
+    SRC[Publisher<br/>monthly files] -->|download| L[(Landing)]
+    SPEC[[conf/datasets/&lt;name&gt;.yaml]] -.-> B & S
+    L --> B[Bronze<br/>raw, typed,<br/>one table per source]
+    B --> S[Silver<br/>canonical trips,<br/>clean + de-duplicated]
+    B -.->|failed rules| Q[Quarantine]
+    S --> G[Gold<br/>zone demand, daily KPIs,<br/>top routes]
+    G --> BI[BI / ML]
 ```
 
-| | Local | Databricks |
-|---|---|---|
-| Compute | Spark 3.5 standalone cluster in Docker | Serverless / job clusters |
-| Storage | Delta Lake on SeaweedFS (S3 API) | Delta Lake + Unity Catalog |
-| Config | [`conf/local.yaml`](conf/local.yaml) | [`conf/databricks.yaml`](conf/databricks.yaml) |
+Details and design decisions: [docs/architecture.md](docs/architecture.md).
 
-More detail: [docs/architecture.md](docs/architecture.md).
+## Quick start
 
-## Quick start (Windows, PowerShell)
-
-Needs Docker Desktop (give it at least 6 GB of memory) and Python 3.9+ for the download script.
+Requirements: Docker Desktop with at least 6 GB of memory. Nothing else; Python, Java and
+Spark all run in containers.
 
 ```powershell
-.\lake.ps1 up          # build the Spark image, start Spark + SeaweedFS
-.\lake.ps1 download    # yellow + green taxi, 2024-01..2024-03 (~170 MB)
-.\lake.ps1 pipeline    # bronze -> silver
-.\lake.ps1 test        # unit tests, run inside the Spark container
+# Windows (PowerShell)
+.\tripflow.ps1 up
+.\tripflow.ps1 run -d nyc_tlc --from 2024-01 --to 2024-03
 ```
 
-More data: `.\lake.ps1 download --start 2023-01 --end 2024-12`, then `.\lake.ps1 pipeline` again.
-Re-running is safe: every job is idempotent.
+```bash
+# macOS / Linux
+./tripflow.sh up
+./tripflow.sh run -d nyc_tlc --from 2024-01 --to 2024-03
+```
 
-Run one job: `.\lake.ps1 job silver/build_trips --months 2024-02`
+`run` downloads the files, then runs ingest → transform → aggregate. Three months of NYC
+yellow and green taxi data (9.7 million rows) takes about 10 minutes on the default
+single 2-core worker; raise `SPARK_WORKER_CORES` / `SPARK_WORKER_MEMORY` in `local/.env`
+to go faster.
 
-Query the tables: `.\lake.ps1 sql`, then
+Query the results with `.\tripflow.ps1 sql`:
+
 ```sql
-SELECT pu_borough, count(*) AS trips, round(avg(total_amount), 2) AS avg_total
-FROM delta.`s3a://lakehouse/silver/trips`
+SELECT pu_borough, sum(trips) AS trips, round(sum(revenue)) AS revenue
+FROM delta.`s3a://lakehouse/nyc_tlc/gold/zone_hourly_demand`
 GROUP BY pu_borough ORDER BY trips DESC;
 ```
 
 | UI | URL |
 |---|---|
 | Spark master | http://localhost:8080 |
-| Running job (driver) | http://localhost:4040 |
+| Running job | http://localhost:4040 |
 | Spark history | http://localhost:18080 |
-| SeaweedFS filer | http://localhost:8888 |
+| Object storage | http://localhost:8888 |
 
-Without PowerShell: `docker compose -f local/docker-compose.yml exec spark-master bash /opt/project/scripts/run_pipeline.sh`.
+## Commands
 
-## Tables
+| Command | What it does |
+|---|---|
+| `datasets` | List and validate every spec in `conf/datasets/` |
+| `download -d <ds> --from M --to M` | Fetch raw files into the landing zone (skips files already there) |
+| `ingest -d <ds> [months]` | Landing → Bronze |
+| `transform -d <ds> [months]` | Bronze → Silver (+ quarantine) |
+| `aggregate -d <ds> [months]` | Silver → Gold |
+| `run -d <ds> [months] [--no-download]` | All of the above |
 
-| Table | Grain | Written by | How re-runs stay safe |
+Months are `--months 2024-01 2024-02` or `--from 2024-01 --to 2024-06`. Without them, each
+stage processes everything available. `--sources yellow` limits a run to some sources.
+Platform commands: `up`, `down`, `status`, `logs`, `test`, `sql`, `shell`.
+
+## Bring your own data
+
+Add `conf/datasets/<name>.yaml`. TripFlow validates it on load, so mistakes surface before any
+Spark job starts. A minimal spec for a CSV feed in kilometres:
+
+```yaml
+name: metro_cabs
+title: Metro cab trips
+zones:
+  file: zones/zones.csv
+  format: csv
+  options: {header: "true"}
+  columns: {location_id: zone_id, borough: district, zone: zone_name}
+sources:
+  cabs:
+    format: csv
+    options: {header: "true"}
+    file: cabs/trips_{month}.csv
+    url: https://data.example.org/cabs/trips_{month}.csv   # optional: enables `download`
+    schema: {started: string, ended: string, from_zone: int, to_zone: int, km: double, fare_total: double}
+    mapping:
+      pickup_ts: {expr: "to_timestamp(started, 'dd/MM/yyyy HH:mm')"}
+      dropoff_ts: {expr: "to_timestamp(ended, 'dd/MM/yyyy HH:mm')"}
+      pu_location_id: from_zone
+      do_location_id: to_zone
+      trip_distance_mi: {expr: "km * 0.621371"}
+      total_amount: fare_total
+quality:
+  max_trip_minutes: 300
+```
+
+Then `tripflow run -d metro_cabs`. The full reference is in [docs/datasets.md](docs/datasets.md).
+
+## Data model
+
+Tables are namespaced per dataset: `s3a://lakehouse/<dataset>/<layer>/<table>` locally,
+`<catalog>.<dataset>_<layer>.<table>` on Databricks.
+
+| Layer | Table | Grain | Re-run strategy |
 |---|---|---|---|
-| `bronze.yellow_trips`, `bronze.green_trips` | one row per source row | `bronze/ingest_trips` | `replaceWhere` on `_source_month` |
-| `bronze.taxi_zones` | one row per zone | `bronze/ingest_zones` | full overwrite |
-| `silver.zones` | one row per zone | `silver/build_zones` | full overwrite |
-| `silver.trips` | one row per unique trip | `silver/build_trips` | `MERGE` on `trip_id` |
-| `silver.trips_quarantine` | rejected rows + `_dq_reasons` | `silver/build_trips` | `replaceWhere` on `_source_month` |
+| Bronze | `<source>_trips` | source row | `replaceWhere _source_month` |
+| Bronze | `zones` | zone | overwrite |
+| Silver | `zones` | zone | overwrite |
+| Silver | `trips` | unique trip, partitioned by `pickup_month` | `MERGE` on `trip_id` |
+| Silver | `trips_quarantine` | rejected row + `_dq_reasons` | `replaceWhere _source_month` |
+| Gold | `zone_hourly_demand` | month × date × hour × source × pickup zone | `replaceWhere pickup_month` |
+| Gold | `daily_kpis` | date × source | `replaceWhere pickup_month` |
+| Gold | `top_routes` | month × source × route (top 50) | `replaceWhere pickup_month` |
 
-## Repository layout
+## Project layout
 
 ```
-conf/          environment configs (local, databricks)
-jobs/
-  common/      config, Spark session, Delta I/O, schemas
-  transforms/  pure DataFrame -> DataFrame logic (unit tested)
-  bronze/      ingestion entry points
-  silver/      cleaning entry points
-local/         Docker Compose stack and Spark image
-scripts/       data download, spark-submit wrappers
-tests/         pytest suite (local SparkSession + Delta)
-docs/          architecture and design notes
+conf/
+  datasets/        dataset specs (nyc_tlc.yaml ships with TripFlow)
+  environments/    local.yaml, databricks.yaml
+tripflow/
+  cli.py           command line
+  dataset.py       spec parsing and validation
+  canonical.py     the canonical trip model
+  transforms/      pure DataFrame logic, unit tested
+  pipeline/        bronze, silver, gold stages
+  io.py            Delta reads, writes and merges
+local/             Docker Compose stack and Spark image
+bin/               tripflow-submit (runs inside the cluster)
+tests/             pytest suite on a local SparkSession with Delta
+docs/              architecture, dataset spec reference
 ```
+
+## Development
+
+```powershell
+.\tripflow.ps1 test              # whole suite
+.\tripflow.ps1 test -k quality   # a subset
+```
+
+Transforms are pure `DataFrame -> DataFrame` functions, tested on small in-memory frames.
+Writes are tested against real Delta tables to prove re-runs are idempotent.
 
 ## Roadmap
 
-- [x] **1. Bronze**: schema-drift-safe ingestion of TLC Parquet and the zone lookup
-- [x] **2. Silver**: data-quality rules with quarantine, de-duplication, broadcast zone join, MERGE
-- [ ] **3. Gold**: hourly zone demand, revenue, routes, airports (window functions, OPTIMIZE/Z-ORDER)
-- [ ] **4. Streaming**: Kafka trip replayer + Structured Streaming with watermarks
-- [ ] **5. ML**: next-hour demand per zone with MLlib, tracked in MLflow
-- [ ] **6. Orchestration**: Airflow DAGs, data-quality gates
-- [ ] **7. Serving**: Postgres + dashboard
-- [ ] **8. Performance write-up**: skew, AQE, partition sizing, with Spark UI evidence
-- [ ] **9. Databricks**: Asset Bundle deploy, Auto Loader, Lakeflow pipeline, Unity Catalog
+- [x] Config-driven Bronze / Silver / Gold with data quality and quarantine
+- [ ] Streaming ingestion: Kafka + Structured Streaming with watermarks
+- [ ] Demand forecasting per zone with MLlib, tracked in MLflow
+- [ ] Orchestration with Airflow and data-quality gates
+- [ ] Serving layer and dashboards
+- [ ] Databricks deployment: Asset Bundles, Auto Loader, Unity Catalog
+
+## License
+
+[MIT](LICENSE)
