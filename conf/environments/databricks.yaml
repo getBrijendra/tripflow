@@ -4,3 +4,12 @@ landing_path: /Volumes/tripflow/landing/raw
 storage:
   mode: catalog
   catalog: tripflow
+checkpoints_path: /Volumes/tripflow/landing/checkpoints
+
+# Managed Kafka reachable from Databricks, e.g. Confluent Cloud. Options are passed to the
+# Spark Kafka source as kafka.<key>; keep secrets in a secret scope, not in this file.
+kafka:
+  bootstrap_servers: null
+  options:
+    security.protocol: SASL_SSL
+    sasl.mechanism: PLAIN

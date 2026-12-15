@@ -6,7 +6,7 @@ The same code runs locally (Delta tables by path) and on Databricks (Unity Catal
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -25,6 +25,9 @@ class EnvConfig:
     storage_mode: str
     lakehouse_path: str | None = None
     catalog: str | None = None
+    checkpoints_path: str | None = None
+    kafka_bootstrap: str | None = None
+    kafka_options: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.storage_mode not in (PATH_MODE, CATALOG_MODE):
@@ -47,6 +50,13 @@ class EnvConfig:
     def schema(self, dataset: str, layer: str) -> str:
         return f"{dataset}_{layer}"
 
+    def checkpoint(self, dataset: str, query: str) -> str:
+        """Streaming checkpoint location; defaults to a folder next to the tables."""
+        base = self.checkpoints_path or (self.lakehouse_path and f"{self.lakehouse_path.rstrip('/')}/_checkpoints")
+        if not base:
+            raise ValueError("set checkpoints_path in the environment config to run streams")
+        return f"{base.rstrip('/')}/{dataset}/{query}"
+
     def landing(self, dataset: str, *parts: str) -> str:
         return "/".join([self.landing_path.rstrip("/"), dataset, *parts])
 
@@ -58,10 +68,14 @@ def load_env(env: str | None = None) -> EnvConfig:
         raise FileNotFoundError(f"no environment config {env!r} at {path}")
     raw = yaml.safe_load(path.read_text())
     storage = raw.get("storage", {})
+    kafka = raw.get("kafka") or {}
     return EnvConfig(
         env=raw.get("env", env),
         landing_path=raw["landing_path"],
         storage_mode=storage.get("mode", PATH_MODE),
         lakehouse_path=storage.get("lakehouse_path"),
         catalog=storage.get("catalog"),
+        checkpoints_path=raw.get("checkpoints_path"),
+        kafka_bootstrap=os.environ.get("TRIPFLOW_KAFKA_BOOTSTRAP", kafka.get("bootstrap_servers")),
+        kafka_options={k: str(v) for k, v in (kafka.get("options") or {}).items()},
     )

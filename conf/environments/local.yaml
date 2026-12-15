@@ -4,3 +4,8 @@ landing_path: /opt/project/data/landing      # <landing>/<dataset>/<file>
 storage:
   mode: path                                 # s3a://lakehouse/<dataset>/<layer>/<table>
   lakehouse_path: s3a://lakehouse
+checkpoints_path: file:/opt/tripflow/checkpoints  # streaming state; a volume shared by driver and executors
+                                               # (checkpoints need atomic renames, which object stores lack)
+
+kafka:
+  bootstrap_servers: kafka:9092              # override with $TRIPFLOW_KAFKA_BOOTSTRAP

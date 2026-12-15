@@ -19,6 +19,15 @@ RUN cd /opt/spark/jars \
     && curl -fsSLO ${MAVEN}/org/apache/hadoop/hadoop-aws/${HADOOP_AWS_VERSION}/hadoop-aws-${HADOOP_AWS_VERSION}.jar \
     && curl -fsSLO ${MAVEN}/com/amazonaws/aws-java-sdk-bundle/${AWS_SDK_VERSION}/aws-java-sdk-bundle-${AWS_SDK_VERSION}.jar
 
+# Structured Streaming Kafka source/sink (separate layer so the jars above stay cached).
+ARG SPARK_VERSION=3.5.3
+ARG KAFKA_CLIENTS_VERSION=3.4.1
+RUN cd /opt/spark/jars \
+    && curl -fsSLO ${MAVEN}/org/apache/spark/spark-sql-kafka-0-10_2.12/${SPARK_VERSION}/spark-sql-kafka-0-10_2.12-${SPARK_VERSION}.jar \
+    && curl -fsSLO ${MAVEN}/org/apache/spark/spark-token-provider-kafka-0-10_2.12/${SPARK_VERSION}/spark-token-provider-kafka-0-10_2.12-${SPARK_VERSION}.jar \
+    && curl -fsSLO ${MAVEN}/org/apache/kafka/kafka-clients/${KAFKA_CLIENTS_VERSION}/kafka-clients-${KAFKA_CLIENTS_VERSION}.jar \
+    && curl -fsSLO ${MAVEN}/org/apache/commons/commons-pool2/2.11.1/commons-pool2-2.11.1.jar
+
 # Python side: the delta API wrapper (pyspark itself ships with the image).
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt \
@@ -26,7 +35,8 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
 
 COPY spark-defaults.conf /opt/spark/conf/spark-defaults.conf
 
-RUN mkdir -p /opt/spark-events && chown -R spark:spark /opt/spark-events
+RUN mkdir -p /opt/spark-events /opt/tripflow/checkpoints \
+    && chown -R spark:spark /opt/spark-events /opt/tripflow
 
 ENV PYTHONPATH=/opt/project:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip \
     PYSPARK_PYTHON=python3 \

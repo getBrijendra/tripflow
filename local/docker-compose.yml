@@ -12,9 +12,12 @@ x-spark-common: &spark-common
     - ..:/opt/project
     - ./spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
     - spark-events:/opt/spark-events
+    - checkpoints:/opt/tripflow/checkpoints
   depends_on:
     storage-init:
       condition: service_completed_successfully
+    kafka:
+      condition: service_healthy
 
 services:
   # S3-compatible object storage. Console: http://localhost:8888 (filer)
@@ -58,6 +61,37 @@ services:
           echo "s3.bucket.create -name lakehouse" | weed shell -master=seaweedfs:9333 -filer=seaweedfs:8888
         fi
 
+  # Event bus for live trips (single-node KRaft, no ZooKeeper).
+  # Containers use kafka:9092; tools on the host use localhost:9094.
+  kafka:
+    image: apache/kafka:3.9.1
+    hostname: kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_LOG_RETENTION_HOURS: 72
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    ports:
+      - "9094:9094"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
   spark-master:
     <<: *spark-common
     build: ./spark
@@ -91,4 +125,6 @@ services:
 
 volumes:
   seaweedfs-data:
+  kafka-data:
+  checkpoints:
   spark-events:
