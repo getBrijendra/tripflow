@@ -110,3 +110,10 @@ quality:
   max_trip_miles: 500
   location_id_min: 1
   location_id_max: 265
+
+# Live processing (tripflow replay / tripflow stream).
+streaming:
+  window_minutes: 15            # demand windows per pickup zone
+  watermark_minutes: 30         # how late an event may arrive and still count
+  surge_ratio: 2.0              # alert at 2x the usual trips for that zone, weekday and hour
+  surge_min_trips: 20

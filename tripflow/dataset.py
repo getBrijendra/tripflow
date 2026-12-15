@@ -59,6 +59,14 @@ class QualitySpec:
 
 
 @dataclass(frozen=True)
+class StreamingSpec:
+    window_minutes: int = 15
+    watermark_minutes: int = 30
+    surge_ratio: float = 2.0  # alert when a window has this many times its usual trips
+    surge_min_trips: int = 20  # ...and at least this many trips, so quiet zones stay quiet
+
+
+@dataclass(frozen=True)
 class DatasetSpec:
     name: str
     title: str
@@ -66,6 +74,7 @@ class DatasetSpec:
     zones: ZonesSpec
     quality: QualitySpec
     homepage: str | None = None
+    streaming: StreamingSpec = field(default_factory=StreamingSpec)
 
 
 def _check_types(where: str, schema: dict[str, str]) -> None:
@@ -136,6 +145,7 @@ def parse_dataset(raw: dict) -> DatasetSpec:
             options={k: str(v) for k, v in (zones.get("options") or {}).items()},
         ),
         quality=QualitySpec(**(raw.get("quality") or {})),
+        streaming=StreamingSpec(**(raw.get("streaming") or {})),
     )
 
 
