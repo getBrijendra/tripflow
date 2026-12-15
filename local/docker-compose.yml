@@ -1,14 +1,16 @@
-name: mobility-lakehouse
+name: tripflow
 
 x-spark-common: &spark-common
-  build: ./spark
-  image: mobility-lakehouse/spark:3.5.3
+  # Built once by spark-master; the worker and history server reuse the image.
+  image: tripflow/spark:3.5.3
+  pull_policy: never
   environment:
     AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-lakehouse}
     AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-lakehouse-secret}
-    LAKE_ENV: local
+    TRIPFLOW_ENV: local
   volumes:
     - ..:/opt/project
+    - ./spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
     - spark-events:/opt/spark-events
   depends_on:
     storage-init:
@@ -58,6 +60,7 @@ services:
 
   spark-master:
     <<: *spark-common
+    build: ./spark
     hostname: spark-master
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
     ports:
@@ -72,7 +75,7 @@ services:
     environment:
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-lakehouse}
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-lakehouse-secret}
-      LAKE_ENV: local
+      TRIPFLOW_ENV: local
       SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
       SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-3g}
     ports:

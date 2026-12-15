@@ -1,4 +1,4 @@
-# Spark 3.5 + Delta Lake + S3A, shared by the master, worker and history server.
+# TripFlow Spark image: Spark 3.5 + Delta Lake + S3A, shared by master, worker and history server.
 FROM spark:3.5.3-scala2.12-java17-python3-ubuntu
 
 USER root
@@ -30,7 +30,8 @@ RUN mkdir -p /opt/spark-events && chown -R spark:spark /opt/spark-events
 
 ENV PYTHONPATH=/opt/project:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip \
     PYSPARK_PYTHON=python3 \
-    LAKE_ENV=local
+    TRIPFLOW_ENV=local \
+    PATH=/opt/project/bin:$PATH
 
 WORKDIR /opt/project
 USER spark
