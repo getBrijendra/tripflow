@@ -9,7 +9,7 @@ compose=(docker compose -f "$(cd "$(dirname "$0")" && pwd)/local/docker-compose.
 case "${1:-help}" in
   up)
     "${compose[@]}" up -d --build
-    printf '\nSpark master   http://localhost:8080\nSpark history  http://localhost:18080\nStorage filer  http://localhost:8888\n' ;;
+    printf '\nSpark master   http://localhost:8080\nSpark history  http://localhost:18080\nStorage filer  http://localhost:8888\nMLflow         http://localhost:5000\n' ;;
   down)   "${compose[@]}" down ;;
   status) "${compose[@]}" ps ;;
   logs)   shift; "${compose[@]}" logs -f "$@" ;;

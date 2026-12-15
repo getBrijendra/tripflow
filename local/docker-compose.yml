@@ -13,10 +13,13 @@ x-spark-common: &spark-common
     - ./spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
     - spark-events:/opt/spark-events
     - checkpoints:/opt/tripflow/checkpoints
+    - ml-staging:/opt/tripflow/ml-staging
   depends_on:
     storage-init:
       condition: service_completed_successfully
     kafka:
+      condition: service_healthy
+    mlflow:
       condition: service_healthy
 
 services:
@@ -92,6 +95,29 @@ services:
       timeout: 10s
       retries: 20
 
+  # Experiment tracking and model registry. UI: http://localhost:5000
+  # Runs live in SQLite; model files are uploaded through the server (--serve-artifacts),
+  # so clients need no storage credentials.
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.19.0
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --backend-store-uri=sqlite:////mlflow/mlflow.db
+      - --artifacts-destination=/mlflow/artifacts
+      - --serve-artifacts
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-data:/mlflow
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
   spark-master:
     <<: *spark-common
     build: ./spark
@@ -126,5 +152,7 @@ services:
 volumes:
   seaweedfs-data:
   kafka-data:
+  mlflow-data:
   checkpoints:
+  ml-staging:
   spark-events:

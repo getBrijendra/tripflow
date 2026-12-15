@@ -3,3 +3,7 @@ pyyaml==6.0.2
 pytest==8.3.4
 pyarrow==17.0.0
 confluent-kafka==2.6.1
+numpy==1.26.4            # PySpark 3.5 ML predates numpy 2
+pandas==2.2.3
+scipy==1.13.1            # MLflow model signature inference
+mlflow-skinny==2.19.0    # client only; the server runs in its own container

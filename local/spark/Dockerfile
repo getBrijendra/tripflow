@@ -35,7 +35,7 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
 
 COPY spark-defaults.conf /opt/spark/conf/spark-defaults.conf
 
-RUN mkdir -p /opt/spark-events /opt/tripflow/checkpoints \
+RUN mkdir -p /opt/spark-events /opt/tripflow/checkpoints /opt/tripflow/ml-staging \
     && chown -R spark:spark /opt/spark-events /opt/tripflow
 
 ENV PYTHONPATH=/opt/project:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip \

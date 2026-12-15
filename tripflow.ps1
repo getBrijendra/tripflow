@@ -33,6 +33,7 @@ switch ($Command) {
         Write-Host "Spark master   http://localhost:8080"
         Write-Host "Spark history  http://localhost:18080"
         Write-Host "Storage filer  http://localhost:8888"
+        Write-Host "MLflow         http://localhost:5000"
     }
     "down"   { Invoke-Compose down }
     "status" { Invoke-Compose ps }
