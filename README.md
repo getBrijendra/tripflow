@@ -5,7 +5,6 @@ provider's trip records, describe them in one YAML file, and TripFlow ingests, v
 de-duplicates, enriches and aggregates them into analytics-ready Delta tables. It runs on a
 laptop with Docker and deploys unchanged to Databricks.
 
-[![CI](https://github.com/getBrijendra/tripflow/actions/workflows/ci.yml/badge.svg)](https://github.com/getBrijendra/tripflow/actions/workflows/ci.yml)
 ![Spark 3.5](https://img.shields.io/badge/Apache%20Spark-3.5-E25A1C)
 ![Delta Lake 3.2](https://img.shields.io/badge/Delta%20Lake-3.2-00ADD4)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
