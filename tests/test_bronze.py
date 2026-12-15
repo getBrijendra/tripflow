@@ -2,15 +2,10 @@ import json
 
 from pyspark.sql.types import DoubleType, IntegerType, LongType, StringType, StructField, StructType
 
-from jobs.transforms.bronze import align_to_schema
+from tripflow.pipeline.bronze import discover
+from tripflow.transforms.bronze import align_to_schema, to_struct
 
-TARGET = StructType(
-    [
-        StructField("vendorid", IntegerType()),
-        StructField("passenger_count", DoubleType()),
-        StructField("airport_fee", DoubleType()),
-    ]
-)
+TARGET = to_struct({"vendorid": "int", "passenger_count": "double", "airport_fee": "double"})
 
 
 def test_casts_renames_and_fills_missing_columns(spark):
@@ -49,3 +44,15 @@ def test_bad_values_become_null_instead_of_failing(spark):
     raw = spark.createDataFrame([("not-a-number",)], StructType([StructField("passenger_count", StringType())]))
 
     assert align_to_schema(raw, TARGET).first().passenger_count is None
+
+
+def test_discover_finds_landed_months(tmp_path, nyc):
+    folder = tmp_path / "yellow"
+    folder.mkdir()
+    for name in ("yellow_tripdata_2024-02.parquet", "yellow_tripdata_2024-01.parquet", "notes.txt", "yellow_tripdata_2024-03.parquet.part"):
+        (folder / name).write_text("x")
+
+    found = discover(str(tmp_path), nyc.sources["yellow"])
+    assert [m for m, _ in found] == ["2024-01", "2024-02"]
+    assert [m for m, _ in discover(str(tmp_path), nyc.sources["yellow"], ["2024-02"])] == ["2024-02"]
+    assert discover(str(tmp_path), nyc.sources["green"]) == []
