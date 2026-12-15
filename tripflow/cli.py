@@ -10,6 +10,9 @@
     tripflow stream    -d nyc_tlc                       Kafka -> live Delta tables
     tripflow replay    -d nyc_tlc --day 2024-01-17 --start-hour 7 --hours 2 --speed 60
 
+    tripflow train     -d nyc_tlc [--months ...]        gold -> demand model in MLflow
+    tripflow forecast  -d nyc_tlc [--as-of ...]         next 24 hours per zone -> ml.demand_forecast
+
 Months are YYYY-MM. Without --months/--from/--to, stages process everything available.
 Spark stages run through spark-submit (bin/tripflow-submit); `datasets`, `download` and
 `replay` need only Python.
@@ -21,7 +24,7 @@ import argparse
 import os
 import sys
 import time
-from datetime import date
+from datetime import date, datetime
 
 from tripflow import __version__
 from tripflow.config import load_env
@@ -67,6 +70,14 @@ def _parser() -> argparse.ArgumentParser:
     replay.add_argument("--start-hour", type=int, default=7, choices=range(24), metavar="0-23")
     replay.add_argument("--hours", type=float, default=2.0, help="length of the slice (default: 2)")
     replay.add_argument("--speed", type=float, default=60.0, help="x real time; 0 = as fast as possible")
+
+    train = sub.add_parser("train", parents=[common], help="train the zone demand forecaster (MLflow)")
+    train.add_argument("--promote", default="auto", choices=["auto", "always", "never"],
+                       help="move @champion: auto = only if better than the current champion")
+    forecast = sub.add_parser("forecast", parents=[base], help="forecast zone demand with the champion model")
+    forecast.add_argument("--as-of", type=datetime.fromisoformat, metavar="YYYY-MM-DDTHH:00",
+                          help="forecast the hours after this one (default: the last hour in gold)")
+    forecast.add_argument("--version", help="registered model version (default: @champion)")
     return parser
 
 
@@ -189,6 +200,30 @@ def cmd_stream(args, spec, env) -> int:
     return 0
 
 
+def cmd_ml(args, spec, env, months) -> int:
+    from tripflow.io import Lake
+    from tripflow.spark import get_spark
+
+    spark = get_spark(f"tripflow-{args.command}-{spec.name}")
+    lake = Lake(spark, env, spec.name)
+    if args.command == "forecast":
+        from tripflow.ml import predict
+
+        return 0 if predict.run(lake, spec, env, as_of=args.as_of, version=args.version) else 1
+
+    from tripflow.ml import train
+
+    result = train.run(lake, spec, env, months, promote=args.promote)
+    baseline, baseline_rmse = result.best_baseline
+    log.info(
+        "%s version %s: validation rmse %.3f (best naive forecast, %s: %.3f, %.1f%% lower), wape %.3f; %s",
+        result.model_name, result.version, result.metrics["rmse"], baseline, baseline_rmse,
+        100 * (1 - result.metrics["rmse"] / baseline_rmse) if baseline_rmse else float("nan"), result.metrics["wape"],
+        "promoted to @champion" if result.promoted else "not promoted",
+    )
+    return 0
+
+
 def cmd_spark(args, spec, env, months) -> int:
     from tripflow.io import Lake
     from tripflow.pipeline import bronze, gold, silver
@@ -233,7 +268,11 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_replay(args, spec, env)
     if args.command == "stream":
         return cmd_stream(args, spec, env)
+    if args.command == "forecast":
+        return cmd_ml(args, spec, env, None)
     months = _months(args)
+    if args.command == "train":
+        return cmd_ml(args, spec, env, months)
     if args.command == "download":
         return cmd_download(args, spec, env, months)
     return cmd_spark(args, spec, env, months)
