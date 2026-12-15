@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build Spark image
+        uses: docker/build-push-action@v6
+        with:
+          context: local/spark
+          tags: tripflow/spark:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Validate dataset specs
+        run: docker run --rm -v "$PWD:/opt/project" tripflow/spark:ci python3 -m tripflow datasets
+
+      - name: Unit tests
+        run: docker run --rm -v "$PWD:/opt/project" tripflow/spark:ci python3 -m pytest -p no:cacheprovider
