@@ -10,10 +10,13 @@ import logging
 import sys
 
 
-def get_spark(app_name: str):
+def get_spark(app_name: str, conf: dict[str, str] | None = None):
     from pyspark.sql import SparkSession
 
-    return SparkSession.builder.appName(app_name).getOrCreate()
+    builder = SparkSession.builder.appName(app_name)
+    for key, value in (conf or {}).items():
+        builder = builder.config(key, value)
+    return builder.getOrCreate()
 
 
 def get_logger(name: str) -> logging.Logger:

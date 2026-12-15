@@ -53,6 +53,14 @@ class Lake:
         ref = self.ref(layer, name)
         writer.save(ref) if self.env.uses_paths else writer.saveAsTable(ref)
 
+    def start_stream(self, writer, layer: str, name: str):
+        """Start a DataStreamWriter into a Delta table of this dataset."""
+        ref = self.ref(layer, name)
+        if self.env.uses_paths:
+            return writer.start(ref)
+        self.spark.sql(f"CREATE SCHEMA IF NOT EXISTS {self.env.catalog}.{self.env.schema(self.dataset, layer)}")
+        return writer.toTable(ref)
+
     def merge(
         self,
         df: DataFrame,
