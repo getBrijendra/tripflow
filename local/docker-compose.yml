@@ -1,0 +1,91 @@
+name: mobility-lakehouse
+
+x-spark-common: &spark-common
+  build: ./spark
+  image: mobility-lakehouse/spark:3.5.3
+  environment:
+    AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-lakehouse}
+    AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-lakehouse-secret}
+    LAKE_ENV: local
+  volumes:
+    - ..:/opt/project
+    - spark-events:/opt/spark-events
+  depends_on:
+    storage-init:
+      condition: service_completed_successfully
+
+services:
+  # S3-compatible object storage. Console: http://localhost:8888 (filer)
+  seaweedfs:
+    image: chrislusf/seaweedfs:3.97
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-lakehouse}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-lakehouse-secret}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printf '{"identities":[{"name":"spark","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
+          "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /tmp/s3.json
+        exec weed server -dir=/data -ip=seaweedfs -ip.bind=0.0.0.0 \
+          -master.volumeSizeLimitMB=1024 -volume.max=0 \
+          -filer -s3 -s3.port=8333 -s3.config=/tmp/s3.json
+    ports:
+      - "8333:8333"   # S3 API
+      - "8888:8888"   # filer UI
+      - "9333:9333"   # master UI
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8333/status"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Creates the lakehouse bucket once, then exits.
+  storage-init:
+    image: chrislusf/seaweedfs:3.97
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if echo "s3.bucket.list" | weed shell -master=seaweedfs:9333 -filer=seaweedfs:8888 | grep -q "lakehouse"; then
+          echo "bucket lakehouse exists"
+        else
+          echo "s3.bucket.create -name lakehouse" | weed shell -master=seaweedfs:9333 -filer=seaweedfs:8888
+        fi
+
+  spark-master:
+    <<: *spark-common
+    hostname: spark-master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
+    ports:
+      - "8080:8080"   # master UI
+      - "7077:7077"
+      - "4040:4040"   # driver UI while a job runs (jobs are submitted from this container)
+
+  spark-worker:
+    <<: *spark-common
+    hostname: spark-worker
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-lakehouse}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-lakehouse-secret}
+      LAKE_ENV: local
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-3g}
+    ports:
+      - "8081:8081"
+    depends_on:
+      - spark-master
+
+  spark-history:
+    <<: *spark-common
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.history.HistoryServer"]
+    ports:
+      - "18080:18080"
+
+volumes:
+  seaweedfs-data:
+  spark-events:
