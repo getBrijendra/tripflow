@@ -117,3 +117,13 @@ streaming:
   watermark_minutes: 30         # how late an event may arrive and still count
   surge_ratio: 2.0              # alert at 2x the usual trips for that zone, weekday and hour
   surge_min_trips: 20
+
+# Demand forecasting (tripflow train / tripflow forecast).
+forecast:
+  horizon_hours: 24             # day-ahead: forecasts use only data at least 24 hours old
+  validation_days: 14           # the last two weeks are held out to score models
+  min_daily_trips: 24           # forecast zones that average at least one trip an hour
+  max_iter: 60                  # boosting rounds
+  step_size: 0.1
+  max_bins: 128                 # finer splits: hourly counts per zone run from 0 to 1000+
+  max_depth: [5, 7]             # each is tried; the best on validation is kept

@@ -67,6 +67,25 @@ class StreamingSpec:
 
 
 @dataclass(frozen=True)
+class ForecastSpec:
+    horizon_hours: int = 24  # each forecast uses only data at least this many hours old
+    validation_days: int = 14  # the most recent days are held out to score models
+    min_daily_trips: float = 24  # zones with fewer trips per day on average are not forecast
+    max_iter: int = 60  # boosting rounds
+    step_size: float = 0.1
+    max_bins: int = 128  # split candidates per feature; trip counts span 0..1000+
+    max_depth: tuple[int, ...] = (5, 7)  # each is tried; the best on validation is kept
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.horizon_hours <= 168:
+            raise SpecError("forecast.horizon_hours must be between 1 and 168")
+        if self.validation_days < 1:
+            raise SpecError("forecast.validation_days must be at least 1")
+        if not self.max_depth:
+            raise SpecError("forecast.max_depth needs at least one value")
+
+
+@dataclass(frozen=True)
 class DatasetSpec:
     name: str
     title: str
@@ -75,6 +94,7 @@ class DatasetSpec:
     quality: QualitySpec
     homepage: str | None = None
     streaming: StreamingSpec = field(default_factory=StreamingSpec)
+    forecast: ForecastSpec = field(default_factory=ForecastSpec)
 
 
 def _check_types(where: str, schema: dict[str, str]) -> None:
@@ -146,7 +166,19 @@ def parse_dataset(raw: dict) -> DatasetSpec:
         ),
         quality=QualitySpec(**(raw.get("quality") or {})),
         streaming=StreamingSpec(**(raw.get("streaming") or {})),
+        forecast=_parse_forecast(name, raw.get("forecast") or {}),
     )
+
+
+def _parse_forecast(dataset: str, raw: dict) -> ForecastSpec:
+    raw = dict(raw)
+    if "max_depth" in raw:
+        depths = raw["max_depth"]
+        raw["max_depth"] = tuple(depths) if isinstance(depths, list) else (depths,)
+    try:
+        return ForecastSpec(**raw)
+    except TypeError as err:
+        raise SpecError(f"{dataset}.forecast: {err}") from None
 
 
 def datasets_dir() -> Path:

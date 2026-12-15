@@ -28,6 +28,10 @@ class EnvConfig:
     checkpoints_path: str | None = None
     kafka_bootstrap: str | None = None
     kafka_options: dict[str, str] = field(default_factory=dict)
+    mlflow_tracking_uri: str | None = None
+    mlflow_registry_uri: str | None = None
+    mlflow_experiment_root: str = "tripflow"
+    ml_tmp_path: str | None = None
 
     def __post_init__(self) -> None:
         if self.storage_mode not in (PATH_MODE, CATALOG_MODE):
@@ -57,6 +61,15 @@ class EnvConfig:
             raise ValueError("set checkpoints_path in the environment config to run streams")
         return f"{base.rstrip('/')}/{dataset}/{query}"
 
+    def model_name(self, dataset: str, model: str) -> str:
+        """Registered model name: plain locally, <catalog>.<dataset>_ml.<model> in Unity Catalog."""
+        if self.uses_paths:
+            return f"{dataset}_{model}"
+        return f"{self.catalog}.{self.schema(dataset, 'ml')}.{model}"
+
+    def experiment(self, dataset: str, model: str) -> str:
+        return f"{self.mlflow_experiment_root.rstrip('/')}/{dataset}-{model}"
+
     def landing(self, dataset: str, *parts: str) -> str:
         return "/".join([self.landing_path.rstrip("/"), dataset, *parts])
 
@@ -69,6 +82,7 @@ def load_env(env: str | None = None) -> EnvConfig:
     raw = yaml.safe_load(path.read_text())
     storage = raw.get("storage", {})
     kafka = raw.get("kafka") or {}
+    mlflow = raw.get("mlflow") or {}
     return EnvConfig(
         env=raw.get("env", env),
         landing_path=raw["landing_path"],
@@ -78,4 +92,8 @@ def load_env(env: str | None = None) -> EnvConfig:
         checkpoints_path=raw.get("checkpoints_path"),
         kafka_bootstrap=os.environ.get("TRIPFLOW_KAFKA_BOOTSTRAP", kafka.get("bootstrap_servers")),
         kafka_options={k: str(v) for k, v in (kafka.get("options") or {}).items()},
+        mlflow_tracking_uri=os.environ.get("MLFLOW_TRACKING_URI", mlflow.get("tracking_uri")),
+        mlflow_registry_uri=os.environ.get("MLFLOW_REGISTRY_URI", mlflow.get("registry_uri")),
+        mlflow_experiment_root=mlflow.get("experiment_root", "tripflow"),
+        ml_tmp_path=mlflow.get("tmp_path"),
     )

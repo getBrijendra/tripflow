@@ -9,3 +9,10 @@ checkpoints_path: file:/opt/tripflow/checkpoints  # streaming state; a volume sh
 
 kafka:
   bootstrap_servers: kafka:9092              # override with $TRIPFLOW_KAFKA_BOOTSTRAP
+
+mlflow:
+  tracking_uri: http://mlflow:5000           # runs, metrics and the model registry; override with $MLFLOW_TRACKING_URI
+  experiment_root: tripflow                  # experiments are <root>/<dataset>-<model>
+  tmp_path: file:/opt/tripflow/ml-staging   # Spark ML models are staged here on their way to MLflow:
+                                             # a volume shared by driver and executors (model saves
+                                             # commit by rename, which the S3 gateway does not support)

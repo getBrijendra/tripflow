@@ -13,3 +13,10 @@ kafka:
   options:
     security.protocol: SASL_SSL
     sasl.mechanism: PLAIN
+
+# Workspace MLflow with models registered in Unity Catalog (<catalog>.<dataset>_ml.<model>).
+mlflow:
+  tracking_uri: databricks
+  registry_uri: databricks-uc
+  experiment_root: /Shared/tripflow
+  tmp_path: /Volumes/tripflow/landing/mlflow_tmp
