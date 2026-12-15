@@ -7,16 +7,21 @@
     tripflow aggregate -d nyc_tlc [--months ...]        silver  -> gold
     tripflow run       -d nyc_tlc --from 2024-01 --to 2024-03   all of the above
 
+    tripflow stream    -d nyc_tlc                       Kafka -> live Delta tables
+    tripflow replay    -d nyc_tlc --day 2024-01-17 --start-hour 7 --hours 2 --speed 60
+
 Months are YYYY-MM. Without --months/--from/--to, stages process everything available.
-Spark stages run through spark-submit (bin/tripflow-submit); `datasets` and `download`
-need only Python.
+Spark stages run through spark-submit (bin/tripflow-submit); `datasets`, `download` and
+`replay` need only Python.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
+from datetime import date
 
 from tripflow import __version__
 from tripflow.config import load_env
@@ -32,10 +37,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"tripflow {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("-d", "--dataset", required=True, help="dataset spec in conf/datasets/<name>.yaml")
-    common.add_argument("--env", help="conf/environments/<env>.yaml (default: $TRIPFLOW_ENV or local)")
-    common.add_argument("--sources", nargs="+", help="limit to these sources (default: all in the spec)")
+    base = argparse.ArgumentParser(add_help=False)
+    base.add_argument("-d", "--dataset", required=True, help="dataset spec in conf/datasets/<name>.yaml")
+    base.add_argument("--env", help="conf/environments/<env>.yaml (default: $TRIPFLOW_ENV or local)")
+    base.add_argument("--sources", nargs="+", help="limit to these sources (default: all in the spec)")
+    common = argparse.ArgumentParser(add_help=False, parents=[base])
     when = common.add_argument_group("months")
     when.add_argument("--months", nargs="+", type=month_arg, help="explicit months, YYYY-MM")
     when.add_argument("--from", dest="start", type=month_arg, help="first month of a range")
@@ -49,6 +55,18 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("aggregate", parents=[common], help="silver -> gold")
     run = sub.add_parser("run", parents=[common], help="download, ingest, transform and aggregate")
     run.add_argument("--no-download", action="store_true", help="use only files already landed")
+
+    stream = sub.add_parser("stream", parents=[base], help="Kafka -> live Delta tables (runs until stopped)")
+    stream.add_argument("--trigger", default="10 seconds", help="micro-batch interval (default: 10 seconds)")
+    stream.add_argument("--available-now", action="store_true", help="process what is in Kafka now, then stop")
+    stream.add_argument("--starting-offsets", default="earliest", choices=["earliest", "latest"])
+    stream.add_argument("--max-offsets-per-trigger", type=int, default=50_000)
+
+    replay = sub.add_parser("replay", parents=[base], help="send a slice of landed history into Kafka")
+    replay.add_argument("--day", required=True, type=date.fromisoformat, help="YYYY-MM-DD")
+    replay.add_argument("--start-hour", type=int, default=7, choices=range(24), metavar="0-23")
+    replay.add_argument("--hours", type=float, default=2.0, help="length of the slice (default: 2)")
+    replay.add_argument("--speed", type=float, default=60.0, help="x real time; 0 = as fast as possible")
     return parser
 
 
@@ -95,6 +113,82 @@ def cmd_download(args, spec, env, months) -> int:
     return 0
 
 
+def cmd_replay(args, spec, env) -> int:
+    from tripflow.stream import replay as rp
+    from tripflow.stream.kafka import Producer, ensure_topics, topic_for
+
+    sources = _sources(spec, args.sources)
+    start, end = rp.time_slice(args.day, args.start_hour, args.hours)
+    month = start.strftime("%Y-%m")
+    landing = env.landing(spec.name)
+
+    streams = []
+    for name in sources:
+        source = spec.sources[name]
+        path = rp.landed_file(landing, source, month)
+        if not path:
+            log.warning("no landed %s file for %s; run `tripflow download` first", name, month)
+            continue
+        table = rp.load_slice(path, source, start, end)
+        log.info("%s: %d trips between %s and %s", name, table.num_rows, start, end)
+        streams.append(rp.to_events(table, source, os.path.basename(path), month))
+    if not streams:
+        return 1
+
+    topics = {name: topic_for(spec.name, name) for name in sources}
+    ensure_topics(env, list(topics.values()))
+    producer = Producer(env)
+
+    def progress(stats):
+        log.info("sent %d events, event time %s, %.0fs elapsed", stats.sent, stats.last_event, stats.elapsed_s)
+
+    log.info("replaying at %sx real time (Ctrl+C to stop)", args.speed if args.speed > 0 else "max")
+    try:
+        stats = rp.replay(
+            rp.merge_by_time(streams),
+            lambda source, key, value: producer.send(topics[source], key, value),
+            args.speed,
+            on_progress=progress,
+        )
+    except KeyboardInterrupt:
+        log.info("stopped")
+        return 130
+    finally:
+        producer.flush()
+    log.info("done: %d events (%s .. %s) in %.0fs, %d delivery errors",
+             stats.sent, stats.first_event, stats.last_event, stats.elapsed_s, producer.errors)
+    return 1 if producer.errors else 0
+
+
+def cmd_stream(args, spec, env) -> int:
+    from tripflow.spark import get_spark
+    from tripflow.stream import job
+
+    sources = _sources(spec, args.sources)
+    # A stream holds its executors for as long as it runs: take one core and a small
+    # executor by default, so batch jobs can still run on the same local worker.
+    spark = get_spark(
+        f"tripflow-stream-{spec.name}",
+        {
+            "spark.cores.max": os.environ.get("TRIPFLOW_STREAM_CORES", "1"),
+            "spark.executor.memory": os.environ.get("TRIPFLOW_STREAM_EXECUTOR_MEMORY", "1g"),
+            "spark.sql.streaming.stateStore.providerClass":
+                "org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider",
+        },
+    )
+    job.run(
+        spark,
+        env,
+        spec,
+        sources,
+        trigger=args.trigger,
+        available_now=args.available_now,
+        starting_offsets=args.starting_offsets,
+        max_offsets_per_trigger=args.max_offsets_per_trigger,
+    )
+    return 0
+
+
 def cmd_spark(args, spec, env, months) -> int:
     from tripflow.io import Lake
     from tripflow.pipeline import bronze, gold, silver
@@ -135,6 +229,10 @@ def main(argv: list[str] | None = None) -> int:
     except SpecError as err:
         raise SystemExit(str(err)) from None
     env = load_env(args.env)
+    if args.command == "replay":
+        return cmd_replay(args, spec, env)
+    if args.command == "stream":
+        return cmd_stream(args, spec, env)
     months = _months(args)
     if args.command == "download":
         return cmd_download(args, spec, env, months)

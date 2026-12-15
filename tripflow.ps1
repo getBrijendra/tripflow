@@ -13,7 +13,8 @@ TripFlow on the local Docker stack.
   Pipeline (any tripflow command)
     .\tripflow.ps1 datasets
     .\tripflow.ps1 run -d nyc_tlc --from 2024-01 --to 2024-03
-    .\tripflow.ps1 transform -d nyc_tlc --months 2024-02
+    .\tripflow.ps1 stream -d nyc_tlc
+    .\tripflow.ps1 replay -d nyc_tlc --day 2024-01-17 --speed 120
 #>
 $ErrorActionPreference = "Stop"
 $ComposeFile = Join-Path $PSScriptRoot "local/docker-compose.yml"
@@ -40,7 +41,7 @@ switch ($Command) {
     "sql"    { Invoke-Compose exec spark-master /opt/spark/bin/spark-sql --master spark://spark-master:7077 }
     "shell"  { Invoke-Compose exec spark-master bash }
     { $_ -in "help", "-h", "--help" } {
-        Get-Content $PSCommandPath -TotalCount 18 | Select-Object -Skip 1 | ForEach-Object { Write-Host $_ }
+        Get-Content $PSCommandPath -TotalCount 17 | Select-Object -Skip 1 | ForEach-Object { Write-Host $_ }
     }
     default  { Invoke-Compose exec spark-master tripflow-submit @args }
 }

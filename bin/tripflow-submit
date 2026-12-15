@@ -4,7 +4,7 @@
 set -euo pipefail
 
 case "${1:-}" in
-  ""|-h|--help|datasets|download|--version)
+  ""|-h|--help|datasets|download|replay|--version)
     # No Spark needed.
     exec python3 -m tripflow "$@" ;;
 esac
