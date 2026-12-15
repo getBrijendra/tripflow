@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Run a tripflow command on the Spark cluster. Used inside the spark-master container:
+#   tripflow-submit run -d nyc_tlc --from 2024-01 --to 2024-03
+set -euo pipefail
+
+case "${1:-}" in
+  ""|-h|--help|datasets|download|--version)
+    # No Spark needed.
+    exec python3 -m tripflow "$@" ;;
+esac
+
+exec /opt/spark/bin/spark-submit \
+  --master "${SPARK_MASTER_URL:-spark://spark-master:7077}" \
+  --driver-memory "${TRIPFLOW_DRIVER_MEMORY:-1g}" \
+  --executor-memory "${TRIPFLOW_EXECUTOR_MEMORY:-2g}" \
+  --conf spark.sql.shuffle.partitions="${TRIPFLOW_SHUFFLE_PARTITIONS:-16}" \
+  --name tripflow \
+  /opt/project/tripflow/__main__.py "$@"
